@@ -7,7 +7,7 @@
 
 import Foundation
 
-struct PasswordItem: Identifiable, Hashable {
+struct PasswordItem: Identifiable, Hashable, Codable {
     let id: UUID
     var title: String
     var username: String
@@ -19,4 +19,11 @@ struct PasswordItem: Identifiable, Hashable {
         self.username = username
         self.password = password
     }
+}
+
+enum DetailAuthState: Equatable {
+    case locked
+    case unlocked
+    case cancelled
+    case biometryChanged
 }

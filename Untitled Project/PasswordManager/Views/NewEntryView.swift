@@ -8,84 +8,88 @@
 import SwiftUI
 
 struct NewEntryView: View {
+    @ObservedObject var viewModel: VaultViewModel
+    var onSave: (PasswordItem) -> Void
+    var onCancel: () -> Void = {}
+
     @Environment(\.dismiss) private var dismiss
 
     @State private var title = ""
     @State private var username = ""
     @State private var password = ""
 
-    var onSave: (PasswordItem) -> Void = { _ in }
-
     private var canSave: Bool {
-        !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !password.isEmpty
+        !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        !password.isEmpty &&
+        !viewModel.isBusy
     }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Titel")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        TextField("Titel eingeben", text: $title)
-                    }
+                Section("Eintrag") {
+                    TextField("Titel (z. B. GitHub)", text: $title)
+                        .disabled(viewModel.isBusy)
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Benutzername")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        TextField("Benutzername eingeben", text: $username)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                    }
+                    TextField("Benutzername (optional)", text: $username)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .disabled(viewModel.isBusy)
+                }
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Passwort")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        SecureField("Passwort eingeben", text: $password)
+                Section("Geheimnis") {
+                    SecureField("Passwort", text: $password)
+                        .disabled(viewModel.isBusy)
+                }
+
+                if viewModel.isBusy {
+                    Section {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("Speichere geschützt in Keychain…")
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                } footer: {
-                    Text("Das Passwort wird mit Face ID geschützt. Ein Gerätecode muss eingerichtet sein.")
-                        .padding(.top, 4)
+                }
+
+                if let message = viewModel.statusMessage {
+                    Section {
+                        Text(message)
+                            .foregroundStyle(.red)
+                    }
                 }
             }
             .navigationTitle("Neuer Eintrag")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Abbrechen") {
+                        onCancel()
                         dismiss()
                     }
-                    .tint(.green)
+                    .disabled(viewModel.isBusy)
                 }
-            }
-            .safeAreaInset(edge: .bottom) {
-                Button {
-                    let item = PasswordItem(
-                        title: title.trimmingCharacters(in: .whitespacesAndNewlines),
-                        username: username.trimmingCharacters(in: .whitespacesAndNewlines),
-                        password: password
-                    )
-                    onSave(item)
-                    dismiss()
-                } label: {
-                    Text("Speichern")
-                        .font(.headline)
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                        .background(canSave ? Color.green : Color.green.opacity(0.4))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
+
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Speichern") {
+                        Task {
+                            if let item = await viewModel.saveEntry(
+                                title: title.trimmingCharacters(in: .whitespacesAndNewlines),
+                                username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+                                password: password
+                            ) {
+                                onSave(item)
+                                dismiss()
+                            }
+                        }
+                    }
+                    .fontWeight(.semibold)
+                    .disabled(!canSave)
                 }
-                .disabled(!canSave)
-                .padding(.horizontal)
-                .padding(.bottom, 8)
             }
         }
     }
 }
 
 #Preview {
-    NewEntryView()
+    NewEntryView(viewModel: VaultViewModel()) { _ in }
 }

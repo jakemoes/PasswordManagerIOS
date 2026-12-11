@@ -7,22 +7,16 @@
 
 import SwiftUI
 
-enum DetailAuthState: Equatable {
-    case locked             // Screen 3: Vor/während Face ID
-    case unlocked           // Screen 4: Nach erfolgreicher Face ID
-    case cancelled          // Screen 5: Face ID abgebrochen
-    case biometryChanged    // Screen 6: Face ID neu eingerichtet (unlesbar)
-}
-
 struct PasswordDetailView: View {
+    let item: PasswordItem
+    @ObservedObject var viewModel: VaultViewModel
+    var onDelete: (PasswordItem) -> Void = { _ in }
+    var onRecreate: ((PasswordItem, PasswordItem) -> Void)? = nil
+
     @Environment(\.dismiss) private var dismiss
 
-    let item: PasswordItem
-    @State var authState: DetailAuthState = .locked
     @State private var isPasswordVisible = true
     @State private var isShowingRecreateSheet = false
-
-    var onDelete: (PasswordItem) -> Void = { _ in }
 
     var body: some View {
         Form {
@@ -41,29 +35,35 @@ struct PasswordDetailView: View {
                         .foregroundStyle(.secondary)
 
                     HStack {
-                        if authState == .unlocked && isPasswordVisible {
-                            Text(item.password)
-                                .font(.system(.body, design: .monospaced))
-                        } else {
-                            Text("••••••••••")
-                                .font(.body)
-                        }
+                        switch viewModel.detailState {
+                        case .unlocked(let secret):
+                            if isPasswordVisible {
+                                Text(secret)
+                                    .font(.system(.body, design: .monospaced))
+                                    .textSelection(.enabled)
+                            } else {
+                                Text("••••••••••")
+                                    .font(.body)
+                            }
 
-                        Spacer()
+                            Spacer()
 
-                        if authState == .unlocked {
                             Button(isPasswordVisible ? "Verbergen" : "Anzeigen") {
                                 isPasswordVisible.toggle()
                             }
                             .font(.subheadline)
                             .tint(.green)
+
+                        default:
+                            Text("••••••••••")
+                                .font(.body)
+                            Spacer()
                         }
                     }
                 }
             }
 
-            // Zustand 5: Face ID abgebrochen
-            if authState == .cancelled {
+            if viewModel.detailState == .cancelled {
                 Section {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Face ID abgebrochen")
@@ -76,8 +76,7 @@ struct PasswordDetailView: View {
                 }
             }
 
-            // Zustand 6: Face ID neu eingerichtet -> Eintrag unlesbar
-            if authState == .biometryChanged {
+            if viewModel.detailState == .biometryChanged {
                 Section {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Eintrag nicht mehr lesbar")
@@ -90,14 +89,32 @@ struct PasswordDetailView: View {
                 }
                 .listRowBackground(Color.red.opacity(0.12))
             }
+
+            if viewModel.isBusy {
+                Section {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("Wird geprüft…")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            if let message = viewModel.statusMessage, viewModel.detailState != .cancelled {
+                Section {
+                    Text(message)
+                        .foregroundStyle(.red)
+                }
+            }
         }
         .navigationTitle(item.title)
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 12) {
-                if authState == .cancelled {
+                if viewModel.detailState == .cancelled {
                     Button {
-                        authState = .unlocked
-                        isPasswordVisible = true
+                        Task {
+                            await viewModel.unlock(item: item)
+                        }
                     } label: {
                         Text("Erneut versuchen")
                             .font(.headline)
@@ -110,9 +127,10 @@ struct PasswordDetailView: View {
                                     .stroke(Color.green, lineWidth: 1.5)
                             )
                     }
+                    .disabled(viewModel.isBusy)
                 }
 
-                if authState == .biometryChanged {
+                if viewModel.detailState == .biometryChanged {
                     Button {
                         isShowingRecreateSheet = true
                     } label: {
@@ -124,12 +142,18 @@ struct PasswordDetailView: View {
                             .background(Color.green)
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
+                    .disabled(viewModel.isBusy)
                 }
 
-                if authState == .unlocked || authState == .biometryChanged {
+                switch viewModel.detailState {
+                case .unlocked, .biometryChanged:
                     Button(role: .destructive) {
-                        onDelete(item)
-                        dismiss()
+                        Task {
+                            if await viewModel.deleteEntry(item) {
+                                onDelete(item)
+                                dismiss()
+                            }
+                        }
                     } label: {
                         Text("Eintrag löschen")
                             .font(.headline)
@@ -138,51 +162,39 @@ struct PasswordDetailView: View {
                             .background(Color(.systemBackground))
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
+                    .disabled(viewModel.isBusy)
+
+                case .locked, .cancelled:
+                    EmptyView()
                 }
             }
             .padding(.horizontal)
             .padding(.bottom, 8)
         }
         .sheet(isPresented: $isShowingRecreateSheet) {
-            NewEntryView { _ in
-                authState = .unlocked
+            NewEntryView(viewModel: viewModel) { newItem in
+                Task {
+                    _ = await viewModel.deleteEntry(item)
+                    onRecreate?(item, newItem)
+                    dismiss()
+                }
             }
+        }
+        .onAppear {
+            isPasswordVisible = true
+            viewModel.resetDetailState()
+        }
+        .task(id: item.id) {
+            await viewModel.unlock(item: item)
         }
     }
 }
 
-#Preview("3 – Gesperrt") {
+#Preview {
     NavigationStack {
         PasswordDetailView(
             item: PasswordItem(title: "GitHub", username: "mhuber", password: "••••"),
-            authState: .locked
-        )
-    }
-}
-
-#Preview("4 – Entsperrt") {
-    NavigationStack {
-        PasswordDetailView(
-            item: PasswordItem(title: "GitHub", username: "mhuber", password: "••••"),
-            authState: .unlocked
-        )
-    }
-}
-
-#Preview("5 – Abgebrochen") {
-    NavigationStack {
-        PasswordDetailView(
-            item: PasswordItem(title: "GitHub", username: "mhuber", password: "••••"),
-            authState: .cancelled
-        )
-    }
-}
-
-#Preview("6 – Face ID neu") {
-    NavigationStack {
-        PasswordDetailView(
-            item: PasswordItem(title: "GitHub", username: "mhuber", password: "••••"),
-            authState: .biometryChanged
+            viewModel: VaultViewModel()
         )
     }
 }
